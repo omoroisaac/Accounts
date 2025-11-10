@@ -19,10 +19,10 @@ class Purchases:
             
             supplier_id = cursor.lastrowid
             conn.commit()
-            print(f"Supplier added successfully! Supplier ID: {supplier_id}")
+            print(f"✅ Supplier added successfully! Supplier ID: {supplier_id}")
             return supplier_id
         except Exception as e:
-            print(f"Error adding supplier: {e}")
+            print(f"❌ Error adding supplier: {e}")
             return None
         finally:
             conn.close()
@@ -38,9 +38,9 @@ class Purchases:
             
             # Create purchase record
             cursor.execute('''
-                INSERT INTO purchases (supplier_id, purchase_date, total_amount, reference_number)
-                VALUES (?, ?, ?, ?)
-            ''', (supplier_id, datetime.now().date(), total_amount, reference_number))
+                INSERT INTO purchases (supplier_id, purchase_date, total_amount, reference_number, status)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (supplier_id, datetime.now().date(), total_amount, reference_number, 'received'))
             
             purchase_id = cursor.lastrowid
             
@@ -58,11 +58,11 @@ class Purchases:
                 ''', (item['quantity'], item['product_id']))
             
             conn.commit()
-            print(f"Purchase order created successfully! Purchase ID: {purchase_id}")
+            print(f"✅ Purchase order created successfully! Purchase ID: {purchase_id}")
             return purchase_id
         except Exception as e:
             conn.rollback()
-            print(f"Error creating purchase: {e}")
+            print(f"❌ Error creating purchase: {e}")
             return None
         finally:
             conn.close()
@@ -101,3 +101,19 @@ class Purchases:
         purchases = cursor.fetchall()
         conn.close()
         return purchases
+
+    def get_purchase_items(self, purchase_id):
+        """Get items for a specific purchase"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT pi.*, p.name as product_name
+            FROM purchase_items pi
+            JOIN products p ON pi.product_id = p.product_id
+            WHERE pi.purchase_id = ?
+        ''', (purchase_id,))
+        
+        items = cursor.fetchall()
+        conn.close()
+        return items

@@ -1,6 +1,7 @@
-# main.py
+# main_secure.py
 import sys
 import os
+import sqlite3
 from datetime import datetime, timedelta
 
 # Add the current directory to Python path
@@ -14,10 +15,13 @@ from modules.purchases import Purchases
 from modules.receipts import Receipts
 from modules.estimates import Estimates
 from modules.reports import FinancialReports
+from modules.backup import BackupSystem
+from modules.security import Security
 
-class AccountingSoftware:
+class SecureAccountingSoftware:
     def __init__(self):
         self.db = Database()
+        self.security = Security("database/accounting.db")
         self.inventory = Inventory("database/accounting.db")
         self.sales = Sales("database/accounting.db")
         self.invoicing = Invoicing("database/accounting.db")
@@ -25,10 +29,33 @@ class AccountingSoftware:
         self.receipts = Receipts("database/accounting.db")
         self.estimates = Estimates("database/accounting.db")
         self.reports = FinancialReports("database/accounting.db")
+        self.backup = BackupSystem("database/accounting.db")
     
-    def display_menu(self):
+    def login(self):
+        """User login system"""
         print("\n" + "="*50)
-        print("          ACCOUNTING SOFTWARE")
+        print("           ACCOUNTING SOFTWARE LOGIN")
+        print("="*50)
+        
+        attempts = 0
+        while attempts < 3:
+            username = input("Username: ")
+            password = input("Password: ")
+            
+            user = self.security.authenticate_user(username, password)
+            if user:
+                self.security.current_user = user
+                return True
+            
+            attempts += 1
+            print(f"Login failed. Attempts remaining: {3 - attempts}")
+        
+        print("Too many failed attempts. Exiting.")
+        return False
+    
+    def display_main_menu(self):
+        print("\n" + "="*50)
+        print(f"    ACCOUNTING SOFTWARE - Welcome, {self.security.current_user['full_name']}!")
         print("="*50)
         print("1. Inventory Management")
         print("2. Sales Management")
@@ -38,10 +65,51 @@ class AccountingSoftware:
         print("6. Estimates/Quotations")
         print("7. Financial Reports")
         print("8. System Setup")
-        print("9. Exit")
+        print("9. Backup & Restore")
+        
+        # Admin-only options
+        if self.security.current_user['role'] == 'admin':
+            print("10. User Management")
+            print("11. Audit Log")
+            print("12. Logout & Exit")
+        else:
+            print("10. Logout & Exit")
         print("="*50)
     
+    def get_db_connection(self):
+        """Helper method to get database connection"""
+        return sqlite3.connect("database/accounting.db")
+    
+    # ===== SECURE WRAPPER METHODS =====
+    
+    def secure_add_product(self, *args, **kwargs):
+        """Secure wrapper for add_product with audit logging"""
+        result = self.inventory.add_product(*args, **kwargs)
+        if result:
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action="PRODUCT_ADDED",
+                table_name="products",
+                record_id=result,
+                new_values=f"Product ID: {result}"
+            )
+        return result
+    
+    def secure_create_sale(self, *args, **kwargs):
+        """Secure wrapper for create_sale with audit logging"""
+        result = self.sales.create_sale(*args, **kwargs)
+        if result:
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action="SALE_CREATED",
+                table_name="sales",
+                record_id=result,
+                new_values=f"Sale ID: {result}"
+            )
+        return result
+    
     # ===== INVENTORY MANAGEMENT =====
+    
     def inventory_menu(self):
         while True:
             print("\n--- Inventory Management ---")
@@ -78,7 +146,7 @@ class AccountingSoftware:
             min_stock = int(input("Minimum Stock Level: "))
             category = input("Category: ")
             
-            self.inventory.add_product(name, description, sku, cost_price, selling_price, quantity, min_stock, category)
+            self.secure_add_product(name, description, sku, cost_price, selling_price, quantity, min_stock, category)
         except ValueError:
             print("Error: Please enter valid numbers for price and quantity!")
     
@@ -106,10 +174,20 @@ class AccountingSoftware:
             product_id = int(input("Product ID: "))
             quantity = int(input("New Quantity: "))
             self.inventory.update_stock(product_id, quantity, "set")
+            
+            # Log the stock update
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action="STOCK_UPDATED",
+                table_name="products",
+                record_id=product_id,
+                new_values=f"New quantity: {quantity}"
+            )
         except ValueError:
             print("Error: Please enter valid numbers!")
     
     # ===== SALES MANAGEMENT =====
+    
     def sales_menu(self):
         while True:
             print("\n--- Sales Management ---")
@@ -155,36 +233,47 @@ class AccountingSoftware:
             
             items = []
             while True:
-                product_id = int(input("Product ID (0 to finish): "))
-                if product_id == 0:
-                    break
-                quantity = int(input("Quantity: "))
-                
-                # Get product price
-                conn = self.get_db_connection()
-                cursor = conn.cursor()
-                cursor.execute('SELECT selling_price FROM products WHERE product_id = ?', (product_id,))
-                result = cursor.fetchone()
-                conn.close()
-                
-                if result:
-                    unit_price = result[0]
-                    items.append({
-                        'product_id': product_id,
-                        'quantity': quantity,
-                        'unit_price': unit_price
-                    })
-                    print(f"Added: {quantity} units of product {product_id}")
-                else:
-                    print("Product not found!")
+                try:
+                    product_id = int(input("Product ID (0 to finish): "))
+                    if product_id == 0:
+                        break
+                    quantity = int(input("Quantity: "))
+                    
+                    # Get product price
+                    conn = self.get_db_connection()
+                    cursor = conn.cursor()
+                    cursor.execute('SELECT selling_price FROM products WHERE product_id = ?', (product_id,))
+                    result = cursor.fetchone()
+                    conn.close()
+                    
+                    if result:
+                        unit_price = result[0]
+                        items.append({
+                            'product_id': product_id,
+                            'quantity': quantity,
+                            'unit_price': unit_price
+                        })
+                        print(f"Added: {quantity} units of product {product_id}")
+                    else:
+                        print("Product not found!")
+                except ValueError:
+                    print("Please enter valid numbers!")
             
             if items:
-                sale_id = self.sales.create_sale(customer_id, items)
+                sale_id = self.secure_create_sale(customer_id, items)
                 if sale_id:
                     # Automatically generate invoice
                     generate_invoice = input("Generate invoice for this sale? (y/n): ").lower()
                     if generate_invoice == 'y':
-                        self.invoicing.generate_invoice(sale_id)
+                        invoice_id = self.invoicing.generate_invoice(sale_id)
+                        if invoice_id:
+                            self.security.log_audit_event(
+                                user_id=self.security.current_user['user_id'],
+                                action="INVOICE_GENERATED",
+                                table_name="invoices",
+                                record_id=invoice_id,
+                                new_values=f"Invoice for Sale ID: {sale_id}"
+                            )
         except ValueError:
             print("Error: Please enter valid numbers!")
     
@@ -207,412 +296,96 @@ class AccountingSoftware:
         else:
             print("No sales found.")
     
-    # ===== PURCHASE MANAGEMENT =====
-    def purchase_menu(self):
-        while True:
-            print("\n--- Purchase Management ---")
-            print("1. Add Supplier")
-            print("2. Create Purchase Order")
-            print("3. View Suppliers")
-            print("4. View Purchase Orders")
-            print("5. Back to Main Menu")
-            
-            choice = input("Select option: ")
-            
-            if choice == "1":
-                self.add_supplier()
-            elif choice == "2":
-                self.create_purchase_order()
-            elif choice == "3":
-                self.view_suppliers()
-            elif choice == "4":
-                self.view_purchases()
-            elif choice == "5":
-                break
-            else:
-                print("Invalid option!")
+    # ===== USER MANAGEMENT (ADMIN ONLY) =====
     
-    def add_supplier(self):
-        print("\n--- Add New Supplier ---")
-        name = input("Supplier Name: ")
-        contact_person = input("Contact Person: ")
-        email = input("Email: ")
-        phone = input("Phone: ")
-        address = input("Address: ")
+    def user_management_menu(self):
+        if self.security.current_user['role'] != 'admin':
+            print("❌ Access denied. Administrator privileges required.")
+            return
         
-        self.purchases.add_supplier(name, contact_person, email, phone, address)
-    
-    def create_purchase_order(self):
-        print("\n--- Create Purchase Order ---")
-        try:
-            suppliers = self.purchases.get_suppliers()
-            if not suppliers:
-                print("No suppliers found. Please add suppliers first.")
-                return
-            
-            print("\nAvailable Suppliers:")
-            for supplier in suppliers:
-                print(f"ID: {supplier[0]}, Name: {supplier[1]}")
-            
-            supplier_id = int(input("Select Supplier ID: "))
-            reference_number = input("Reference Number (optional): ") or None
-            
-            products = self.inventory.get_all_products()
-            print("\nAvailable Products:")
-            for product in products:
-                print(f"ID: {product[0]}, Name: {product[1]}, Cost: ${product[4]:.2f}")
-            
-            items = []
-            while True:
-                product_id = int(input("Product ID (0 to finish): "))
-                if product_id == 0:
-                    break
-                quantity = int(input("Quantity: "))
-                unit_price = float(input("Unit Price: "))
-                
-                items.append({
-                    'product_id': product_id,
-                    'quantity': quantity,
-                    'unit_price': unit_price
-                })
-                print(f"Added: {quantity} units of product {product_id}")
-            
-            if items:
-                self.purchases.create_purchase(supplier_id, items, reference_number)
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    def view_suppliers(self):
-        suppliers = self.purchases.get_suppliers()
-        print("\n--- All Suppliers ---")
-        if suppliers:
-            for supplier in suppliers:
-                print(f"ID: {supplier[0]}, Name: {supplier[1]}, Contact: {supplier[2]}, Phone: {supplier[4]}")
-        else:
-            print("No suppliers found.")
-    
-    def view_purchases(self):
-        purchases = self.purchases.get_purchases()
-        print("\n--- All Purchase Orders ---")
-        if purchases:
-            for purchase in purchases:
-                print(f"PO ID: {purchase[0]}, Date: {purchase[2]}, Supplier: {purchase[6]}, Amount: ${purchase[3]:.2f}")
-        else:
-            print("No purchase orders found.")
-    
-    # ===== INVOICING =====
-    def invoicing_menu(self):
         while True:
-            print("\n--- Invoicing ---")
-            print("1. Generate Invoice for Sale")
-            print("2. View Invoice Details")
-            print("3. Back to Main Menu")
+            print("\n--- User Management ---")
+            print("1. Create User")
+            print("2. List Users")
+            print("3. Change User Role")
+            print("4. Deactivate User")
+            print("5. View Audit Log")
+            print("6. Back to Main Menu")
             
             choice = input("Select option: ")
             
             if choice == "1":
-                self.generate_invoice()
+                self.create_user()
             elif choice == "2":
-                self.view_invoice_details()
+                self.list_users()
             elif choice == "3":
-                break
-            else:
-                print("Invalid option!")
-    
-    def generate_invoice(self):
-        print("\n--- Generate Invoice ---")
-        try:
-            sale_id = int(input("Sale ID: "))
-            due_days = int(input("Due in how many days? (default 30): ") or 30)
-            
-            invoice_id = self.invoicing.generate_invoice(sale_id, due_days)
-            if invoice_id:
-                print("Invoice generated successfully!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    def view_invoice_details(self):
-        print("\n--- View Invoice Details ---")
-        try:
-            invoice_id = int(input("Invoice ID: "))
-            invoice = self.invoicing.get_invoice_details(invoice_id)
-            
-            if invoice:
-                print(f"\nInvoice Details:")
-                print(f"Invoice Number: {invoice[2]}")
-                print(f"Date: {invoice[3]}")
-                print(f"Due Date: {invoice[4]}")
-                print(f"Total Amount: ${invoice[5]:.2f}")
-                print(f"Status: {invoice[7]}")
-                print(f"Customer: {invoice[8]}")
-            else:
-                print("Invoice not found!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    # ===== RECEIPT MANAGEMENT =====
-    def receipt_menu(self):
-        while True:
-            print("\n--- Receipt Management ---")
-            print("1. Generate Receipt")
-            print("2. View Receipt Details")
-            print("3. Back to Main Menu")
-            
-            choice = input("Select option: ")
-            
-            if choice == "1":
-                self.generate_receipt()
-            elif choice == "2":
-                self.view_receipt_details()
-            elif choice == "3":
-                break
-            else:
-                print("Invalid option!")
-    
-    def generate_receipt(self):
-        print("\n--- Generate Receipt ---")
-        try:
-            invoice_id = int(input("Invoice ID: "))
-            amount_paid = float(input("Amount Paid: "))
-            payment_method = input("Payment Method (Cash/Card/Transfer): ") or "Cash"
-            
-            receipt_id = self.receipts.generate_receipt(invoice_id, amount_paid, payment_method)
-            if receipt_id:
-                print("Receipt generated successfully!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    def view_receipt_details(self):
-        print("\n--- View Receipt Details ---")
-        try:
-            receipt_id = int(input("Receipt ID: "))
-            receipt = self.receipts.get_receipt_details(receipt_id)
-            
-            if receipt:
-                print(f"\nReceipt Details:")
-                print(f"Receipt Number: {receipt[2]}")
-                print(f"Date: {receipt[3]}")
-                print(f"Amount Paid: ${receipt[4]:.2f}")
-                print(f"Payment Method: {receipt[5]}")
-                print(f"Invoice Number: {receipt[6]}")
-                print(f"Customer: {receipt[8]}")
-            else:
-                print("Receipt not found!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    # ===== ESTIMATES/QUOTATIONS =====
-    def estimates_menu(self):
-        while True:
-            print("\n--- Estimates/Quotations ---")
-            print("1. Create Estimate")
-            print("2. Convert Estimate to Sale")
-            print("3. View Estimate Details")
-            print("4. Back to Main Menu")
-            
-            choice = input("Select option: ")
-            
-            if choice == "1":
-                self.create_estimate()
-            elif choice == "2":
-                self.convert_estimate()
-            elif choice == "3":
-                self.view_estimate_details()
+                self.change_user_role()
             elif choice == "4":
-                break
-            else:
-                print("Invalid option!")
-    
-    def create_estimate(self):
-        print("\n--- Create Estimate ---")
-        try:
-            customers = self.get_customers()
-            if not customers:
-                print("No customers found. Please add customers first in System Setup.")
-                return
-            
-            print("\nAvailable Customers:")
-            for customer in customers:
-                print(f"ID: {customer[0]}, Name: {customer[1]}")
-            
-            customer_id = int(input("Select Customer ID: "))
-            expiry_days = int(input("Estimate valid for how many days? (default 30): ") or 30)
-            
-            products = self.inventory.get_all_products()
-            print("\nAvailable Products:")
-            for product in products:
-                print(f"ID: {product[0]}, Name: {product[1]}, Price: ${product[5]:.2f}")
-            
-            items = []
-            while True:
-                product_id = int(input("Product ID (0 to finish): "))
-                if product_id == 0:
-                    break
-                quantity = int(input("Quantity: "))
-                unit_price = float(input("Unit Price: "))
-                
-                items.append({
-                    'product_id': product_id,
-                    'quantity': quantity,
-                    'unit_price': unit_price
-                })
-                print(f"Added: {quantity} units of product {product_id}")
-            
-            if items:
-                estimate_id = self.estimates.create_estimate(customer_id, items, expiry_days)
-                if estimate_id:
-                    print("Estimate created successfully!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    def convert_estimate(self):
-        print("\n--- Convert Estimate to Sale ---")
-        try:
-            estimate_id = int(input("Estimate ID: "))
-            sale_id = self.estimates.convert_estimate_to_sale(estimate_id)
-            if sale_id:
-                print(f"Estimate converted to sale! Sale ID: {sale_id}")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    def view_estimate_details(self):
-        print("\n--- View Estimate Details ---")
-        try:
-            estimate_id = int(input("Estimate ID: "))
-            estimate = self.estimates.get_estimate_details(estimate_id)
-            
-            if estimate:
-                print(f"\nEstimate Details:")
-                print(f"Estimate Number: {estimate[2]}")
-                print(f"Date: {estimate[3]}")
-                print(f"Expiry Date: {estimate[4]}")
-                print(f"Total Amount: ${estimate[5]:.2f}")
-                print(f"Status: {estimate[6]}")
-                print(f"Customer: {estimate[7]}")
-                
-                # Show items
-                items = self.estimates.get_estimate_items(estimate_id)
-                if items:
-                    print("\nItems:")
-                    for item in items:
-                        print(f"  - {item[6]}: {item[3]} x ${item[4]:.2f} = ${item[5]:.2f}")
-            else:
-                print("Estimate not found!")
-        except ValueError:
-            print("Error: Please enter valid numbers!")
-    
-    # ===== FINANCIAL REPORTS =====
-    def reports_menu(self):
-        while True:
-            print("\n--- Financial Reports ---")
-            print("1. Profit & Loss Statement")
-            print("2. Balance Sheet")
-            print("3. Cash Flow Statement")
-            print("4. Sales Report")
-            print("5. Back to Main Menu")
-            
-            choice = input("Select option: ")
-            
-            if choice == "1":
-                self.profit_loss_report()
-            elif choice == "2":
-                self.balance_sheet_report()
-            elif choice == "3":
-                self.cash_flow_report()
-            elif choice == "4":
-                self.sales_report()
+                self.deactivate_user()
             elif choice == "5":
+                self.view_audit_log()
+            elif choice == "6":
                 break
             else:
                 print("Invalid option!")
     
-    def profit_loss_report(self):
-        print("\n--- Profit & Loss Statement ---")
-        try:
-            start_date = input("Start Date (YYYY-MM-DD): ")
-            end_date = input("End Date (YYYY-MM-DD): ")
-            
-            report = self.reports.profit_loss_statement(start_date, end_date)
-            
-            print(f"\nProfit & Loss Statement ({report['period']})")
-            print("="*40)
-            print(f"Revenue: ${report['revenue']:.2f}")
-            print(f"Cost of Goods Sold: ${report['cogs']:.2f}")
-            print(f"Gross Profit: ${report['gross_profit']:.2f}")
-            print(f"Gross Margin: {report['gross_margin']:.1f}%")
-            print(f"Expenses: ${report['expenses']:.2f}")
-            print(f"Net Profit: ${report['net_profit']:.2f}")
-            print(f"Net Margin: {report['net_margin']:.1f}%")
-        except Exception as e:
-            print(f"Error generating report: {e}")
+    def create_user(self):
+        print("\n--- Create New User ---")
+        username = input("Username: ")
+        password = input("Password: ")
+        full_name = input("Full Name: ")
+        role = input("Role (user/admin): ").lower()
+        
+        if role not in ['user', 'admin']:
+            role = 'user'
+        
+        self.security.create_user(username, password, full_name, role)
     
-    def balance_sheet_report(self):
-        print("\n--- Balance Sheet ---")
-        try:
-            as_of_date = input("As of Date (YYYY-MM-DD): ")
-            
-            report = self.reports.balance_sheet(as_of_date)
-            
-            print(f"\nBalance Sheet (As of {report['as_of_date']})")
-            print("="*50)
-            print("ASSETS:")
-            print(f"  Inventory: ${report['assets']['inventory']:.2f}")
-            print(f"  Accounts Receivable: ${report['assets']['accounts_receivable']:.2f}")
-            print(f"  Cash: ${report['assets']['cash']:.2f}")
-            print(f"  TOTAL ASSETS: ${report['assets']['total_assets']:.2f}")
-            print("\nLIABILITIES:")
-            print(f"  Total Liabilities: ${report['liabilities']['total_liabilities']:.2f}")
-            print("\nEQUITY:")
-            print(f"  Retained Earnings: ${report['equity']['retained_earnings']:.2f}")
-            print(f"  TOTAL EQUITY: ${report['equity']['total_equity']:.2f}")
-        except Exception as e:
-            print(f"Error generating report: {e}")
+    def list_users(self):
+        users = self.security.list_users()
+        print("\n--- All Users ---")
+        if users:
+            for user in users:
+                status = "Active" if user[4] else "Inactive"
+                last_login = user[6] if user[6] else "Never"
+                print(f"ID: {user[0]}, Username: {user[1]}, Name: {user[2]}, Role: {user[3]}, Status: {status}, Last Login: {last_login}")
+        else:
+            print("No users found.")
     
-    def cash_flow_report(self):
-        print("\n--- Cash Flow Statement ---")
-        try:
-            start_date = input("Start Date (YYYY-MM-DD): ")
-            end_date = input("End Date (YYYY-MM-DD): ")
-            
-            report = self.reports.cash_flow_statement(start_date, end_date)
-            
-            print(f"\nCash Flow Statement ({report['period']})")
-            print("="*40)
-            print("OPERATING ACTIVITIES:")
-            print(f"  Cash from Sales: ${report['operating_activities']['cash_from_sales']:.2f}")
-            print(f"  Cash for Purchases: ${report['operating_activities']['cash_for_purchases']:.2f}")
-            print(f"  Net Cash from Operations: ${report['operating_activities']['net_cash_operating']:.2f}")
-            print(f"\nNET CASH FLOW: ${report['net_cash_flow']:.2f}")
-        except Exception as e:
-            print(f"Error generating report: {e}")
+    def change_user_role(self):
+        print("\n--- Change User Role ---")
+        username = input("Username: ")
+        new_role = input("New Role (user/admin): ").lower()
+        
+        if new_role not in ['user', 'admin']:
+            print("Invalid role. Must be 'user' or 'admin'")
+            return
+        
+        self.security.change_user_role(username, new_role)
     
-    def sales_report(self):
-        print("\n--- Sales Report ---")
-        try:
-            start_date = input("Start Date (YYYY-MM-DD): ")
-            end_date = input("End Date (YYYY-MM-DD): ")
-            
-            report = self.reports.sales_report(start_date, end_date)
-            
-            print(f"\nSales Report ({report['period']})")
-            print("="*50)
-            print("\nSALES TRANSACTIONS:")
-            if report['sales_data']:
-                for sale in report['sales_data']:
-                    print(f"  Sale {sale[0]}: {sale[1]} - {sale[2]} - ${sale[3]:.2f} - {sale[5]}")
-            else:
-                print("  No sales in this period")
-            
-            print("\nTOP SELLING PRODUCTS:")
-            if report['top_products']:
-                for product in report['top_products']:
-                    print(f"  {product[0]}: {product[1]} sold - ${product[2]:.2f} revenue")
-            else:
-                print("  No product sales in this period")
-        except Exception as e:
-            print(f"Error generating report: {e}")
+    def deactivate_user(self):
+        print("\n--- Deactivate User ---")
+        username = input("Username: ")
+        confirm = input(f"Are you sure you want to deactivate user '{username}'? (y/n): ").lower()
+        if confirm == 'y':
+            self.security.deactivate_user(username)
     
-    # ===== SYSTEM SETUP =====
+    def view_audit_log(self):
+        print("\n--- Audit Log ---")
+        logs = self.security.get_audit_log(limit=20)
+        if logs:
+            for log in logs:
+                print(f"{log[0]} - {log[1]} - {log[2]} - Table: {log[3]} - Record: {log[4]}")
+                if log[5] or log[6]:
+                    if log[5]:
+                        print(f"  Old: {log[5]}")
+                    if log[6]:
+                        print(f"  New: {log[6]}")
+        else:
+            print("No audit log entries found.")
+    
+    # ===== EXISTING METHODS =====
+    
     def setup_menu(self):
         while True:
             print("\n--- System Setup ---")
@@ -653,6 +426,16 @@ class AccountingSoftware:
             
             customer_id = cursor.lastrowid
             conn.commit()
+            
+            # Log the action
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action="CUSTOMER_ADDED",
+                table_name="customers",
+                record_id=customer_id,
+                new_values=f"Customer: {name}"
+            )
+            
             print(f"Customer added successfully! Customer ID: {customer_id}")
         except Exception as e:
             print(f"Error adding customer: {e}")
@@ -732,22 +515,314 @@ class AccountingSoftware:
         finally:
             conn.close()
     
-    # ===== HELPER METHODS =====
-    def get_db_connection(self):
-        import sqlite3
-        return sqlite3.connect("database/accounting.db")
+    def backup_menu(self):
+        while True:
+            print("\n--- Backup & Restore ---")
+            print("1. Create Backup")
+            print("2. List Backups")
+            print("3. Back to Main Menu")
+            
+            choice = input("Select option: ")
+            
+            if choice == "1":
+                backup_file = self.backup.create_backup()
+                if backup_file:
+                    self.security.log_audit_event(
+                        user_id=self.security.current_user['user_id'],
+                        action="BACKUP_CREATED",
+                        new_values=f"Backup file: {backup_file}"
+                    )
+            elif choice == "2":
+                backups = self.backup.list_backups()
+                print("\nAvailable Backups:")
+                for backup in backups:
+                    print(f"  {backup[0]} - {backup[1]}")
+            elif choice == "3":
+                break
+            else:
+                print("Invalid option!")
+    
+    # ===== COMPLETE PURCHASE MANAGEMENT =====
+    
+    def purchase_menu(self):
+        """Enhanced purchase management menu"""
+        while True:
+            print("\n--- Purchase Management ---")
+            print("1. Add Supplier")
+            print("2. Create Purchase Order")
+            print("3. View Suppliers")
+            print("4. View Purchase Orders")
+            print("5. View Purchase Order Details")
+            print("6. Back to Main Menu")
+            
+            choice = input("Select option: ")
+            
+            if choice == "1":
+                self.add_supplier()
+            elif choice == "2":
+                self.create_purchase_order()
+            elif choice == "3":
+                self.view_suppliers()
+            elif choice == "4":
+                self.view_purchase_orders()
+            elif choice == "5":
+                self.view_purchase_order_details()
+            elif choice == "6":
+                break
+            else:
+                print("❌ Invalid option!")
+
+    def add_supplier(self):
+        """Add a new supplier"""
+        print("\n--- Add New Supplier ---")
+        name = input("Supplier Name: ")
+        contact_person = input("Contact Person: ")
+        email = input("Email: ")
+        phone = input("Phone: ")
+        address = input("Address: ")
+        
+        supplier_id = self.purchases.add_supplier(name, contact_person, email, phone, address)
+        if supplier_id:
+            # Log the action
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action="SUPPLIER_ADDED",
+                table_name="suppliers",
+                record_id=supplier_id,
+                new_values=f"Supplier: {name}"
+            )
+
+    def create_purchase_order(self):
+        """Create a new purchase order"""
+        print("\n--- Create Purchase Order ---")
+        try:
+            suppliers = self.purchases.get_suppliers()
+            if not suppliers:
+                print("❌ No suppliers found. Please add suppliers first.")
+                return
+            
+            print("\nAvailable Suppliers:")
+            for supplier in suppliers:
+                print(f"ID: {supplier[0]}, Name: {supplier[1]}, Contact: {supplier[2]}")
+            
+            supplier_id = int(input("\nSelect Supplier ID: "))
+            reference_number = input("Reference Number (optional): ") or None
+            
+            products = self.inventory.get_all_products()
+            print("\nAvailable Products:")
+            for product in products:
+                print(f"ID: {product[0]}, Name: {product[1]}, Current Stock: {product[6]}")
+            
+            items = []
+            while True:
+                try:
+                    product_id = int(input("\nProduct ID (0 to finish): "))
+                    if product_id == 0:
+                        break
+                    
+                    # Check if product exists
+                    product_exists = any(product[0] == product_id for product in products)
+                    if not product_exists:
+                        print("❌ Product not found!")
+                        continue
+                    
+                    quantity = int(input("Quantity: "))
+                    unit_price = float(input("Unit Price: "))
+                    
+                    items.append({
+                        'product_id': product_id,
+                        'quantity': quantity,
+                        'unit_price': unit_price
+                    })
+                    print(f"✅ Added: {quantity} units of product ID {product_id}")
+                except ValueError:
+                    print("❌ Please enter valid numbers!")
+            
+            if items:
+                purchase_id = self.purchases.create_purchase(supplier_id, items, reference_number)
+                if purchase_id:
+                    # Log the action
+                    self.security.log_audit_event(
+                        user_id=self.security.current_user['user_id'],
+                        action="PURCHASE_ORDER_CREATED",
+                        table_name="purchases",
+                        record_id=purchase_id,
+                        new_values=f"Supplier ID: {supplier_id}, Items: {len(items)}"
+                    )
+        except ValueError:
+            print("❌ Error: Please enter valid numbers!")
+
+    def view_suppliers(self):
+        """View all suppliers"""
+        suppliers = self.purchases.get_suppliers()
+        print("\n--- All Suppliers ---")
+        if suppliers:
+            for supplier in suppliers:
+                print(f"ID: {supplier[0]}, Name: {supplier[1]}, Contact: {supplier[2]}, Email: {supplier[3]}, Phone: {supplier[4]}")
+        else:
+            print("No suppliers found.")
+
+    def view_purchase_orders(self):
+        """View all purchase orders"""
+        purchases = self.purchases.get_purchases()
+        print("\n--- All Purchase Orders ---")
+        if purchases:
+            for purchase in purchases:
+                print(f"PO ID: {purchase[0]}, Date: {purchase[2]}, Supplier: {purchase[6]}, Amount: ${purchase[3]:.2f}, Status: {purchase[5]}")
+        else:
+            print("No purchase orders found.")
+
+    def view_purchase_order_details(self):
+        """View details of a specific purchase order"""
+        try:
+            purchase_id = int(input("Enter Purchase Order ID: "))
+            purchase_items = self.purchases.get_purchase_items(purchase_id)
+            
+            if not purchase_items:
+                print("❌ Purchase order not found or has no items!")
+                return
+            
+            print(f"\n--- Purchase Order #{purchase_id} Details ---")
+            total_amount = 0
+            for item in purchase_items:
+                print(f"Product: {item[6]}, Quantity: {item[3]}, Unit Price: ${item[4]:.2f}, Total: ${item[5]:.2f}")
+                total_amount += item[5]
+            
+            print(f"Total Purchase Amount: ${total_amount:.2f}")
+        except ValueError:
+            print("❌ Please enter a valid Purchase Order ID!")
+
+    # ===== COMPLETE RECEIPT MANAGEMENT =====
+    
+    def receipt_menu(self):
+        """Enhanced receipt management menu"""
+        while True:
+            print("\n--- Receipt Management ---")
+            print("1. Generate Receipt")
+            print("2. View Receipt Details")
+            print("3. View All Receipts")
+            print("4. View Receipts by Invoice")
+            print("5. Back to Main Menu")
+            
+            choice = input("Select option: ")
+            
+            if choice == "1":
+                self.generate_receipt()
+            elif choice == "2":
+                self.view_receipt_details()
+            elif choice == "3":
+                self.view_all_receipts()
+            elif choice == "4":
+                self.view_receipts_by_invoice()
+            elif choice == "5":
+                break
+            else:
+                print("❌ Invalid option!")
+
+    def generate_receipt(self):
+        """Generate a receipt for an invoice"""
+        print("\n--- Generate Receipt ---")
+        try:
+            invoice_id = int(input("Invoice ID: "))
+            amount_paid = float(input("Amount Paid: "))
+            payment_method = input("Payment Method (Cash/Card/Transfer): ") or "Cash"
+            
+            receipt_id = self.receipts.generate_receipt(invoice_id, amount_paid, payment_method)
+            if receipt_id:
+                # Log the action
+                self.security.log_audit_event(
+                    user_id=self.security.current_user['user_id'],
+                    action="RECEIPT_GENERATED",
+                    table_name="receipts",
+                    record_id=receipt_id,
+                    new_values=f"Invoice ID: {invoice_id}, Amount: {amount_paid}, Method: {payment_method}"
+                )
+        except ValueError:
+            print("❌ Error: Please enter valid numbers!")
+
+    def view_receipt_details(self):
+        """View details of a specific receipt"""
+        print("\n--- View Receipt Details ---")
+        try:
+            receipt_id = int(input("Receipt ID: "))
+            receipt = self.receipts.get_receipt_details(receipt_id)
+            
+            if receipt:
+                print(f"\nReceipt Details:")
+                print(f"Receipt Number: {receipt[2]}")
+                print(f"Date: {receipt[3]}")
+                print(f"Amount Paid: ${receipt[4]:.2f}")
+                print(f"Payment Method: {receipt[5]}")
+                print(f"Invoice Number: {receipt[6]}")
+                print(f"Total Invoice Amount: ${receipt[7]:.2f}")
+                print(f"Customer: {receipt[8]}")
+            else:
+                print("❌ Receipt not found!")
+        except ValueError:
+            print("❌ Error: Please enter valid numbers!")
+
+    def view_all_receipts(self):
+        """View all receipts"""
+        receipts = self.receipts.get_all_receipts()
+        print("\n--- All Receipts ---")
+        if receipts:
+            for receipt in receipts:
+                print(f"Receipt ID: {receipt[0]}, Number: {receipt[2]}, Date: {receipt[3]}, Amount: ${receipt[4]:.2f}, Customer: {receipt[8]}")
+        else:
+            print("No receipts found.")
+
+    def view_receipts_by_invoice(self):
+        """View all receipts for a specific invoice"""
+        print("\n--- View Receipts by Invoice ---")
+        try:
+            invoice_id = int(input("Invoice ID: "))
+            receipts = self.receipts.get_receipts_by_invoice(invoice_id)
+            
+            if receipts:
+                print(f"\nReceipts for Invoice #{invoice_id}:")
+                total_paid = 0
+                for receipt in receipts:
+                    print(f"Receipt ID: {receipt[0]}, Number: {receipt[2]}, Date: {receipt[3]}, Amount: ${receipt[4]:.2f}, Method: {receipt[5]}")
+                    total_paid += receipt[4]
+                print(f"Total Paid: ${total_paid:.2f}")
+            else:
+                print("❌ No receipts found for this invoice!")
+        except ValueError:
+            print("❌ Error: Please enter valid numbers!")
+    
+    # ===== PLACEHOLDER METHODS FOR OTHER MENUS =====
+    
+    def invoicing_menu(self):
+        print("\n--- Invoicing ---")
+        print("Feature coming soon! Create sales first, then generate invoices.")
+    
+    def estimates_menu(self):
+        print("\n--- Estimates/Quotations ---")
+        print("Feature coming soon!")
+    
+    def reports_menu(self):
+        print("\n--- Financial Reports ---")
+        print("Feature coming soon!")
     
     def run(self):
-        print("Welcome to Accounting Software!")
-        print("Initializing database...")
+        print("Welcome to Secure Accounting Software!")
         
-        # Initialize database
-        self.db.init_database()
-        print("Database initialized successfully!")
+        # Login required
+        if not self.login():
+            return
+        
+        # Auto backup on startup
+        self.backup.auto_backup()
         
         while True:
-            self.display_menu()
+            self.display_main_menu()
             choice = input("Select option: ")
+            
+            # Log menu access
+            self.security.log_audit_event(
+                user_id=self.security.current_user['user_id'],
+                action=f"MENU_ACCESS_{choice}"
+            )
             
             if choice == "1":
                 self.inventory_menu()
@@ -766,11 +841,23 @@ class AccountingSoftware:
             elif choice == "8":
                 self.setup_menu()
             elif choice == "9":
-                print("\nThank you for using Accounting Software! Goodbye!")
+                self.backup_menu()
+            elif choice == "10" and self.security.current_user['role'] == 'admin':
+                self.user_management_menu()
+            elif choice == "11" and self.security.current_user['role'] == 'admin':
+                self.view_audit_log()
+            elif (choice == "12" and self.security.current_user['role'] == 'admin') or \
+                 (choice == "10" and self.security.current_user['role'] != 'admin'):
+                # Log logout
+                self.security.log_audit_event(
+                    user_id=self.security.current_user['user_id'],
+                    action="LOGOUT"
+                )
+                print(f"\nThank you for using Accounting Software, {self.security.current_user['full_name']}! Goodbye!")
                 break
             else:
                 print("Invalid option! Please try again.")
 
 if __name__ == "__main__":
-    app = AccountingSoftware()
+    app = SecureAccountingSoftware()
     app.run()
