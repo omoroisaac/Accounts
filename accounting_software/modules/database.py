@@ -1,15 +1,25 @@
 # modules/database.py
+import os
 import sqlite3
 from datetime import datetime
 
 class Database:
-    def __init__(self, db_path="database/accounting.db"):
+    def __init__(self, db_path):
         self.db_path = db_path
+        # Create directory if it doesn't exist
+        db_dir = os.path.dirname(db_path)
+        if db_dir and not os.path.exists(db_dir):
+            os.makedirs(db_dir, exist_ok=True)
         self.init_database()
     
     def init_database(self):
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            # ... rest of your initialization code
+        except Exception as e:
+            print(f"Database initialization error: {e}")
+            raise
         
         # Products/Inventory Table
         cursor.execute('''

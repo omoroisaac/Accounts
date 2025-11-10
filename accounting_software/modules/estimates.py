@@ -16,16 +16,18 @@ class Estimates:
             total_amount = sum(item['quantity'] * item['unit_price'] for item in items)
             
             # Generate estimate number
-            estimate_number = f"EST-{datetime.now().strftime('%Y%m%d')}-{cursor.lastrowid or 1}"
+            cursor.execute("SELECT COALESCE(MAX(estimate_id), 0) + 1 FROM estimates")
+            next_id = cursor.fetchone()[0]
+            estimate_number = f"EST-{datetime.now().strftime('%Y%m%d')}-{next_id}"
             
             # Calculate expiry date
             expiry_date = (datetime.now() + timedelta(days=expiry_days)).date()
             
             # Create estimate record
             cursor.execute('''
-                INSERT INTO estimates (customer_id, estimate_number, estimate_date, expiry_date, total_amount, status)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', (customer_id, estimate_number, datetime.now().date(), expiry_date, total_amount, "draft"))
+                INSERT INTO estimates (customer_id, estimate_number, estimate_date, expiry_date, total_amount, status, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (customer_id, estimate_number, datetime.now().date(), expiry_date, total_amount, "draft", notes))
             
             estimate_id = cursor.lastrowid
             
@@ -38,11 +40,11 @@ class Estimates:
                       item['quantity'] * item['unit_price']))
             
             conn.commit()
-            print(f"Estimate created successfully! Estimate Number: {estimate_number}")
+            print(f"✅ Estimate created successfully! Estimate Number: {estimate_number}")
             return estimate_id
         except Exception as e:
             conn.rollback()
-            print(f"Error creating estimate: {e}")
+            print(f"❌ Error creating estimate: {e}")
             return None
         finally:
             conn.close()
@@ -58,7 +60,7 @@ class Estimates:
             estimate = cursor.fetchone()
             
             if not estimate:
-                print("Estimate not found!")
+                print("❌ Estimate not found!")
                 return None
             
             customer_id, total_amount = estimate
@@ -73,7 +75,7 @@ class Estimates:
             # Convert to sale items format
             items = [{'product_id': item[0], 'quantity': item[1], 'unit_price': item[2]} for item in items_data]
             
-            # Create sale (import Sales class)
+            # Create sale
             from modules.sales import Sales
             sales = Sales(self.db_path)
             sale_id = sales.create_sale(customer_id, items)
@@ -84,14 +86,14 @@ class Estimates:
                     UPDATE estimates SET status = 'converted' WHERE estimate_id = ?
                 ''', (estimate_id,))
                 conn.commit()
-                print(f"Estimate converted to sale! Sale ID: {sale_id}")
+                print(f"✅ Estimate converted to sale! Sale ID: {sale_id}")
                 return sale_id
             else:
                 return None
                 
         except Exception as e:
             conn.rollback()
-            print(f"Error converting estimate: {e}")
+            print(f"❌ Error converting estimate: {e}")
             return None
         finally:
             conn.close()
@@ -102,7 +104,7 @@ class Estimates:
         cursor = conn.cursor()
         
         cursor.execute('''
-            SELECT e.*, c.name as customer_name, c.email, c.phone, c.address
+            SELECT e.*, c.name as customer_name, c.email, c.phone, c.address, c.tax_id
             FROM estimates e
             JOIN customers c ON e.customer_id = c.customer_id
             WHERE e.estimate_id = ?
@@ -118,7 +120,7 @@ class Estimates:
         cursor = conn.cursor()
         
         cursor.execute('''
-            SELECT ei.*, p.name as product_name, p.description
+            SELECT ei.*, p.name as product_name, p.description, p.sku
             FROM estimate_items ei
             JOIN products p ON ei.product_id = p.product_id
             WHERE ei.estimate_id = ?
@@ -127,3 +129,54 @@ class Estimates:
         items = cursor.fetchall()
         conn.close()
         return items
+    
+    def get_all_estimates(self, status=None, customer_id=None):
+        """Get all estimates with optional filtering"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        query = '''
+            SELECT e.*, c.name as customer_name
+            FROM estimates e
+            JOIN customers c ON e.customer_id = c.customer_id
+            WHERE 1=1
+        '''
+        params = []
+        
+        if status:
+            query += ' AND e.status = ?'
+            params.append(status)
+        
+        if customer_id:
+            query += ' AND e.customer_id = ?'
+            params.append(customer_id)
+        
+        query += ' ORDER BY e.estimate_date DESC'
+        
+        cursor.execute(query, params)
+        estimates = cursor.fetchall()
+        conn.close()
+        return estimates
+    
+    def update_estimate_status(self, estimate_id, status):
+        """Update estimate status (draft, sent, accepted, rejected, converted)"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute('''
+                UPDATE estimates SET status = ? WHERE estimate_id = ?
+            ''', (status, estimate_id))
+            
+            if cursor.rowcount == 0:
+                print("❌ Estimate not found!")
+                return False
+            
+            conn.commit()
+            print(f"✅ Estimate status updated to: {status}")
+            return True
+        except Exception as e:
+            print(f"❌ Error updating estimate status: {e}")
+            return False
+        finally:
+            conn.close()
